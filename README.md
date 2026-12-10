@@ -18,6 +18,18 @@ switch to the blue zone for 1 hour after every 4 green hours:
 | 9 | 4× 1303 → 1× 1302 → 4× 1303 |
 | 10 | 4× 1303 → 1× 1302 → 4× 1303 → 1× 1302 |
 
+### Paid hours
+
+| Zone | Days | Hours |
+|------|------|-------|
+| Green | Mon–Sat | 08:30–20:00 |
+| Blue | Mon–Fri | 08:30–19:30 |
+| Blue | Sat | 10:00–18:00 |
+
+Parking is free outside these hours and on Sundays. The app shows whether each zone is paid right
+now, limits the duration so the last SMS still starts within paid hours, and skips any scheduled SMS
+that would fall outside them. Public holidays are not taken into account.
+
 The schedule survives phone restarts and can be stopped at any time with **STOP**.
 
 ## Build
@@ -29,6 +41,12 @@ Written in Kotlin with Jetpack Compose (Material 3). Requires JDK 17+ and the An
 ```
 
 The APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
+
+Run the unit tests with:
+
+```sh
+./gradlew testDebugUnitTest
+```
 
 ## Install
 

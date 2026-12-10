@@ -122,11 +122,18 @@ private fun ParkingScreen() {
     }
 
     val active = state.active
+    val available = zone.availableHours(now)
+    val effectiveHours = when {
+        active -> state.slots.size
+        available > 0 -> hours.coerceIn(1, available)
+        else -> hours
+    }
     val cleanPlate = plate.uppercase(Locale.ROOT).filter { it.isLetterOrDigit() }
 
     fun onMainButton() {
         when {
             active -> confirmStop = true
+            available == 0 -> Toast.makeText(ctx, "Parking in the ${zone.label.lowercase()} is free right now", Toast.LENGTH_SHORT).show()
             cleanPlate.isEmpty() -> Toast.makeText(ctx, "Enter your license plate", Toast.LENGTH_SHORT).show()
             ctx.checkSelfPermission(Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED ->
                 permission.launch(Manifest.permission.SEND_SMS)
@@ -154,7 +161,7 @@ private fun ParkingScreen() {
             Section("Zone") {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Zone.entries.forEach { z ->
-                        ZoneCard(z, selected = z == zone, enabled = !active, modifier = Modifier.weight(1f)) {
+                        ZoneCard(z, selected = z == zone, enabled = !active, now = now, modifier = Modifier.weight(1f)) {
                             zone = z
                             hours = hours.coerceAtMost(z.maxHours)
                             saved.edit().putString("zone", z.name).putInt("hours", hours).apply()
@@ -165,9 +172,18 @@ private fun ParkingScreen() {
 
             val runItems = runSlots(state)
             val paidUntil = if (active && runItems.isNotEmpty()) runItems.last().time + Plan.INTERVAL_MS
-            else now + hours * Plan.INTERVAL_MS
+            else now + effectiveHours * Plan.INTERVAL_MS
             Section("Duration") {
-                DurationPicker(hours, zone, enabled = !active, until = paidUntil) {
+                DurationPicker(
+                    hours = effectiveHours,
+                    max = available,
+                    free = !active && available == 0,
+                    zone = zone,
+                    enabled = !active && available > 0,
+                    until = paidUntil,
+                    zonePaidUntil = zone.paidUntil(now),
+                    nextPaidStart = zone.nextPaidStart(now),
+                ) {
                     hours = it
                     saved.edit().putInt("hours", it).apply()
                 }
@@ -176,7 +192,7 @@ private fun ParkingScreen() {
             val showRun = active || state.slots.any { it.status != null }
             Section(if (active) "Running" else if (showRun) "Last run" else "Schedule") {
                 if (showRun) Timeline(runItems, now)
-                else Timeline(Plan.sequence(zone, hours).mapIndexed { i, z -> TimelineItem(z, now + i * Plan.INTERVAL_MS, null, null) }, now)
+                else if (available > 0) Timeline(Plan.sequence(zone, effectiveHours).mapIndexed { i, z -> TimelineItem(z, now + i * Plan.INTERVAL_MS, null, null) }, now)
             }
         }
 
@@ -192,24 +208,31 @@ private fun ParkingScreen() {
                 onClick = ::onMainButton,
                 modifier = Modifier.fillMaxWidth().height(64.dp),
                 shape = RoundedCornerShape(20.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = color),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (!active && available == 0) Muted.copy(alpha = 0.35f) else color,
+                ),
             ) {
                 Text(
-                    if (active) "STOP" else "START · ${hours}h",
-                    fontSize = 20.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp,
+                    when {
+                        active -> "STOP"
+                        available == 0 -> "FREE NOW · PAID FROM ${formatDayTime(zone.nextPaidStart(now), now).uppercase()}"
+                        else -> "START · ${effectiveHours}h"
+                    },
+                    fontSize = if (!active && available == 0) 15.sp else 20.sp,
+                    fontWeight = FontWeight.Bold, letterSpacing = 1.sp, textAlign = TextAlign.Center,
                 )
             }
         }
     }
 
     if (confirmStart) {
-        val seq = Plan.sequence(zone, hours)
+        val seq = Plan.sequence(zone, effectiveHours)
         AlertDialog(
             onDismissRequest = { confirmStart = false },
             title = { Text("Start parking?") },
             text = {
                 Text(
-                    "$cleanPlate · ${zone.label} · $hours h\n\n" +
+                    "$cleanPlate · ${zone.label} · $effectiveHours h\n\n" +
                         "${seq.size} SMS, one every hour. The first one is sent now.\n\n" +
                         seq.groupConsecutive().joinToString(" → ") { (z, n) -> "${n}× ${z.number}" }
                 )
@@ -324,7 +347,7 @@ private fun PlateField(value: String, enabled: Boolean, onChange: (String) -> Un
 }
 
 @Composable
-private fun ZoneCard(zone: Zone, selected: Boolean, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun ZoneCard(zone: Zone, selected: Boolean, enabled: Boolean, now: Long, modifier: Modifier, onClick: () -> Unit) {
     val bg by animateColorAsState(if (selected) zone.color() else Color.White, label = "zoneBg")
     val fg = if (selected) Color.White else Ink
     Card(
@@ -334,22 +357,59 @@ private fun ZoneCard(zone: Zone, selected: Boolean, enabled: Boolean, modifier: 
         border = if (selected) null else BorderStroke(1.dp, Color(0xFFE1E5EC)),
     ) {
         Column(Modifier.padding(16.dp)) {
-            Box(Modifier.size(14.dp).background(if (selected) Color.White else zone.color(), CircleShape))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(14.dp).background(if (selected) Color.White else zone.color(), CircleShape))
+                Spacer(Modifier.weight(1f))
+                val paid = zone.isPaid(now)
+                Text(
+                    if (paid) "PAID NOW" else "FREE NOW",
+                    color = fg, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp,
+                    modifier = Modifier
+                        .background(fg.copy(alpha = if (paid) 0.16f else 0.08f), RoundedCornerShape(50))
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                )
+            }
             Spacer(Modifier.height(12.dp))
             Text(zone.label, color = fg, fontWeight = FontWeight.Bold, fontSize = 17.sp)
-            Text("SMS ${zone.number}", color = fg.copy(alpha = 0.75f), fontSize = 13.sp)
-            Text("1–${zone.maxHours} hours", color = fg.copy(alpha = 0.75f), fontSize = 13.sp)
+            Text("SMS ${zone.number} · up to ${zone.maxHours} h", color = fg.copy(alpha = 0.75f), fontSize = 13.sp)
+            Spacer(Modifier.height(10.dp))
+            zone.paidHours.forEach {
+                Row(Modifier.fillMaxWidth().padding(top = 2.dp)) {
+                    Text(it.daysLabel, color = fg.copy(alpha = 0.75f), fontSize = 12.sp, modifier = Modifier.weight(1f))
+                    Text(it.timeLabel, color = fg, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun DurationPicker(hours: Int, zone: Zone, enabled: Boolean, until: Long, onChange: (Int) -> Unit) {
+private fun DurationPicker(
+    hours: Int,
+    max: Int,
+    free: Boolean,
+    zone: Zone,
+    enabled: Boolean,
+    until: Long,
+    zonePaidUntil: Long?,
+    nextPaidStart: Long,
+    onChange: (Int) -> Unit,
+) {
     Card(
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = Color.White),
         border = BorderStroke(1.dp, Color(0xFFE1E5EC)),
     ) {
+        if (free) {
+            Column(Modifier.fillMaxWidth().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("Free parking now", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Ink)
+                Text(
+                    "${zone.label} is paid again from ${formatDayTime(nextPaidStart, System.currentTimeMillis())}",
+                    fontSize = 13.sp, color = Muted, textAlign = TextAlign.Center,
+                )
+            }
+            return@Card
+        }
         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             StepButton("−", zone.color(), enabled && hours > 1) { onChange(hours - 1) }
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -358,8 +418,11 @@ private fun DurationPicker(hours: Int, zone: Zone, enabled: Boolean, until: Long
                     fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Ink,
                 )
                 Text("until ~${formatTime(until)}", fontSize = 13.sp, color = Muted)
+                if (enabled && max < zone.maxHours && zonePaidUntil != null) {
+                    Text("Paid zone ends at ${formatTime(zonePaidUntil)}", fontSize = 12.sp, color = zone.color())
+                }
             }
-            StepButton("+", zone.color(), enabled && hours < zone.maxHours) { onChange(hours + 1) }
+            StepButton("+", zone.color(), enabled && hours < max) { onChange(hours + 1) }
         }
     }
 }
@@ -426,10 +489,11 @@ private fun StatusChip(item: TimelineItem, now: Long) {
         SmsStatus.SENT -> "Sent" to GreenZone
         SmsStatus.FAILED -> "Failed" + (item.error?.let { " ($it)" } ?: "") to Danger
         SmsStatus.SENDING -> "Sending…" to BlueZone
+        SmsStatus.SKIPPED -> "Free · skipped" to Muted
         null -> when {
             item.time > now + 30_000 -> "in ${formatDuration(item.time - now)}" to Muted
             item.time > 0 -> "Now" to Muted
-            else -> "Skipped" to Muted
+            else -> "—" to Muted
         }
     }
     Text(
@@ -439,6 +503,12 @@ private fun StatusChip(item: TimelineItem, now: Long) {
 }
 
 private fun formatTime(ms: Long): String = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(ms))
+
+/** "18:00" for today, "Mon 08:30" for another day. */
+private fun formatDayTime(ms: Long, now: Long): String {
+    val sameDay = SimpleDateFormat("yyyyMMdd", Locale.US).let { it.format(Date(ms)) == it.format(Date(now)) }
+    return SimpleDateFormat(if (sameDay) "HH:mm" else "EEE HH:mm", Locale.ENGLISH).format(Date(ms))
+}
 
 private fun formatDuration(ms: Long): String {
     val totalMin = (ms / 60_000).toInt()

@@ -7,18 +7,79 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.os.Build
 import android.telephony.SmsManager
+import java.time.DayOfWeek
+import java.time.Instant
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.TextStyle
+import java.util.EnumSet
+import java.util.Locale
 
-/** Sofia parking zones and the SMS short number used to pay for one hour in each. */
-enum class Zone(val number: String, val label: String, val maxHours: Int) {
-    GREEN("1303", "Green zone", 10),
-    BLUE("1302", "Blue zone", 2);
+/** A weekly time window during which a zone is paid, e.g. Mon-Fri 08:30-19:30. */
+data class PaidWindow(val days: Set<DayOfWeek>, val from: LocalTime, val to: LocalTime) {
+    val daysLabel: String
+        get() {
+            val sorted = days.sorted()
+            return if (sorted.size == 1) sorted.first().short() else "${sorted.first().short()}–${sorted.last().short()}"
+        }
+
+    val timeLabel: String get() = "${from.format(HHMM)}–${to.format(HHMM)}"
+}
+
+private val HHMM: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+private fun DayOfWeek.short() = getDisplayName(TextStyle.SHORT, Locale.ENGLISH)
+private val MON_FRI = EnumSet.range(DayOfWeek.MONDAY, DayOfWeek.FRIDAY)
+private val MON_SAT = EnumSet.range(DayOfWeek.MONDAY, DayOfWeek.SATURDAY)
+
+/** Sofia parking zones, the SMS short number that pays for one hour, and when payment is required. */
+enum class Zone(val number: String, val label: String, val maxHours: Int, val paidHours: List<PaidWindow>) {
+    GREEN(
+        "1303", "Green zone", 10,
+        listOf(PaidWindow(MON_SAT, LocalTime.of(8, 30), LocalTime.of(20, 0))),
+    ),
+    BLUE(
+        "1302", "Blue zone", 2,
+        listOf(
+            PaidWindow(MON_FRI, LocalTime.of(8, 30), LocalTime.of(19, 30)),
+            PaidWindow(EnumSet.of(DayOfWeek.SATURDAY), LocalTime.of(10, 0), LocalTime.of(18, 0)),
+        ),
+    );
+
+    /** End of the paid window that contains [at], or null if parking is free at that moment. */
+    fun paidUntil(at: Long): Long? {
+        val t = local(at)
+        return paidHours.firstOrNull { t.dayOfWeek in it.days && !t.toLocalTime().isBefore(it.from) && t.toLocalTime().isBefore(it.to) }
+            ?.let { t.with(it.to).toInstant().toEpochMilli() }
+    }
+
+    fun isPaid(at: Long) = paidUntil(at) != null
+
+    /** Start of the next paid window after [at]. */
+    fun nextPaidStart(at: Long): Long {
+        val t = local(at)
+        for (dayOffset in 0..7) {
+            val day = t.toLocalDate().plusDays(dayOffset.toLong())
+            paidHours.filter { day.dayOfWeek in it.days }.map { day.atTime(it.from).atZone(t.zone) }
+                .filter { it.isAfter(t) }.minOrNull()?.let { return it.toInstant().toEpochMilli() }
+        }
+        error("Zone $name has no paid hours")
+    }
+
+    /** How many hourly SMS make sense starting at [at]: each one must start while the zone is paid. */
+    fun availableHours(at: Long): Int {
+        val until = paidUntil(at) ?: return 0
+        val hours = ((until - at + Plan.INTERVAL_MS - 1) / Plan.INTERVAL_MS).toInt()
+        return hours.coerceAtMost(maxHours)
+    }
 
     companion object {
         fun ofNumber(number: String) = entries.first { it.number == number }
+        private fun local(at: Long) = Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault())
     }
 }
 
-enum class SmsStatus { SENDING, SENT, FAILED }
+enum class SmsStatus { SENDING, SENT, FAILED, SKIPPED }
 
 /** One scheduled SMS: which zone it pays for, plus its send time and result once it has gone out. */
 data class Slot(val zone: Zone, val time: Long?, val status: SmsStatus?, val error: String?)
@@ -37,6 +98,7 @@ data class PlanState(
  *
  * The green zone allows at most 4 consecutive hours, so longer stays insert one blue-zone
  * hour after every 4 green hours (e.g. 9 h = 4 green, 1 blue, 4 green).
+ * An SMS that falls outside its zone's paid hours is skipped.
  */
 object Plan {
     const val INTERVAL_MS = 60 * 60_000L
@@ -93,9 +155,13 @@ object Plan {
         if (i >= zones.size) { stop(c); return }
         val now = System.currentTimeMillis()
 
-        p.edit().putString("status$i", SmsStatus.SENDING.name).putLong("time$i", now).putInt("step", i + 1).commit()
+        p.edit().putLong("time$i", now).putInt("step", i + 1).commit()
 
-        try {
+        if (!zones[i].isPaid(now)) {
+            // Outside the zone's paid hours there is nothing to pay for.
+            p.edit().putString("status$i", SmsStatus.SKIPPED.name).commit()
+        } else try {
+            p.edit().putString("status$i", SmsStatus.SENDING.name).commit()
             val sentPi = PendingIntent.getBroadcast(
                 c, 100 + i, Intent(c, SentReceiver::class.java).putExtra("i", i),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
