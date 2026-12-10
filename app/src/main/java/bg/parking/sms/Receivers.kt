@@ -5,22 +5,25 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 
-/** Изпраща следващия SMS в уречения час. */
+/** Fires when the next SMS is due. */
 class AlarmReceiver : BroadcastReceiver() {
     override fun onReceive(c: Context, intent: Intent) = Plan.sendStep(c)
 }
 
-/** Отбелязва дали SMS-ът е излязъл успешно. */
+/** Records whether an SMS left the phone successfully. */
 class SentReceiver : BroadcastReceiver() {
     override fun onReceive(c: Context, intent: Intent) {
         val i = intent.getIntExtra("i", -1)
         if (i < 0) return
-        val st = if (resultCode == Activity.RESULT_OK) Plan.ST_OK else "${Plan.ST_FAIL} (код $resultCode)"
-        Plan.prefs(c).edit().putString("status$i", st).commit()
+        val ok = resultCode == Activity.RESULT_OK
+        Plan.prefs(c).edit()
+            .putString("status$i", (if (ok) SmsStatus.SENT else SmsStatus.FAILED).name)
+            .apply { if (!ok) putString("error$i", "code $resultCode") }
+            .commit()
     }
 }
 
-/** След рестарт на телефона възстановява графика. */
+/** Restores the schedule after the phone reboots. */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(c: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return

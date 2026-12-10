@@ -1,19 +1,28 @@
 # ParkingSMS-Android
 Lightweight Android app that sends a predefined sequence of SMS messages on a timed schedule with a single tap. Runs in the background, survives phone restarts, shows the status of each sent message and can be stopped at any time. Useful for automating recurring SMS-based services such as paid parking.
 
-## Default schedule
+## How it works
 
-| # | Number | Zone (Sofia) |
-|---|--------|--------------|
-| 1–4 | 1303 | Green |
-| 5 | 1302 | Blue |
-| 6–9 | 1303 | Green |
+1. Enter the license plate (it is the text of every SMS).
+2. Pick a zone and how long to stay:
+   - **Blue zone** (SMS to 1302): 1–2 hours
+   - **Green zone** (SMS to 1303): 1–10 hours
+3. Tap **START**. The first SMS is sent immediately, then one SMS every hour.
 
-The first SMS is sent immediately, then one SMS every 58 minutes (configurable in the app). The message text is the car's registration number.
+The green zone allows at most 4 consecutive hours, so longer green-zone stays automatically
+switch to the blue zone for 1 hour after every 4 green hours:
+
+| Hours | Schedule |
+|-------|----------|
+| 1–4 | all 1303 |
+| 9 | 4× 1303 → 1× 1302 → 4× 1303 |
+| 10 | 4× 1303 → 1× 1302 → 4× 1303 → 1× 1302 |
+
+The schedule survives phone restarts and can be stopped at any time with **STOP**.
 
 ## Build
 
-Written in Kotlin. Requires JDK 17+ and the Android SDK (API 35).
+Written in Kotlin with Jetpack Compose (Material 3). Requires JDK 17+ and the Android SDK (API 35).
 
 ```sh
 ./gradlew assembleDebug
