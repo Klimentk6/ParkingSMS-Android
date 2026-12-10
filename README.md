@@ -13,7 +13,7 @@ The first SMS is sent immediately, then one SMS every 58 minutes (configurable i
 
 ## Build
 
-Requires JDK 17+ and the Android SDK (API 35).
+Written in Kotlin. Requires JDK 17+ and the Android SDK (API 35).
 
 ```sh
 ./gradlew assembleDebug
