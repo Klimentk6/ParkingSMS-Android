@@ -3,7 +3,10 @@ Lightweight Android app that sends a predefined sequence of SMS messages on a ti
 
 ## How it works
 
-1. Enter the license plate (it is the text of every SMS).
+1. Enter the license plate (it is the text of every SMS). Only Bulgarian plates are accepted:
+   a region code of one of the 28 provinces (e.g. `CB`, `PB`, `A`), 4 digits and 2 letters, using
+   only the letters that exist in both the Latin and Cyrillic alphabets (A B E K M H O P C T Y X).
+   Cyrillic input is converted to Latin automatically.
 2. Pick a zone and how long to stay:
    - **Blue zone** (SMS to 1302): 1–2 hours
    - **Green zone** (SMS to 1303): 1–11 hours

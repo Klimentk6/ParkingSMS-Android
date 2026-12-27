@@ -133,7 +133,8 @@ private fun ParkingScreen() {
     val reference = startAt ?: now
     val available = zone.availableHours(reference)
     val effectiveHours = if (active) state.slots.size else hours.coerceIn(1, available.coerceAtLeast(1))
-    val cleanPlate = plate.uppercase(Locale.ROOT).filter { it.isLetterOrDigit() }
+    val cleanPlate = Plates.normalize(plate)
+    val plateCheck = Plates.check(cleanPlate)
 
     fun onMainButton() {
         val missing = buildList {
@@ -143,7 +144,8 @@ private fun ParkingScreen() {
         }.filter { ctx.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
         when {
             active -> confirmStop = true
-            cleanPlate.isEmpty() -> Toast.makeText(ctx, "Enter your license plate", Toast.LENGTH_SHORT).show()
+            plateCheck is PlateCheck.Empty -> Toast.makeText(ctx, "Enter your license plate", Toast.LENGTH_SHORT).show()
+            plateCheck is PlateCheck.Invalid -> Toast.makeText(ctx, plateCheck.message, Toast.LENGTH_LONG).show()
             missing.isNotEmpty() -> startPermissions.launch(missing.toTypedArray())
             else -> confirmStart = true
         }
@@ -167,10 +169,11 @@ private fun ParkingScreen() {
             }
 
             Section("License plate") {
-                PlateField(plate, enabled = !active) {
+                PlateField(plate, invalid = plateCheck is PlateCheck.Invalid, enabled = !active) {
                     plate = it
                     saved.edit().putString("plate", it).apply()
                 }
+                PlateHint(plateCheck)
                 CarChips(
                     cars = cars,
                     current = cleanPlate,
@@ -418,13 +421,13 @@ private fun Section(title: String, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun PlateField(value: String, enabled: Boolean, onChange: (String) -> Unit) {
+private fun PlateField(value: String, invalid: Boolean, enabled: Boolean, onChange: (String) -> Unit) {
     val focus = LocalFocusManager.current
     Row(
         Modifier
             .fillMaxWidth()
             .background(Color.White, RoundedCornerShape(14.dp))
-            .border(2.dp, PlateInk, RoundedCornerShape(14.dp)),
+            .border(2.dp, if (invalid) Danger else PlateInk, RoundedCornerShape(14.dp)),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
@@ -438,7 +441,7 @@ private fun PlateField(value: String, enabled: Boolean, onChange: (String) -> Un
         }
         TextField(
             value = value,
-            onValueChange = { onChange(it.uppercase(Locale.ROOT).take(10)) },
+            onValueChange = { onChange(Plates.normalize(it)) },
             enabled = enabled,
             singleLine = true,
             placeholder = {
@@ -468,6 +471,20 @@ private fun PlateField(value: String, enabled: Boolean, onChange: (String) -> Un
     }
 }
 
+/** Region of a valid plate, or what is wrong with an invalid one. */
+@Composable
+private fun PlateHint(check: PlateCheck) {
+    val p = LocalPalette.current
+    when (check) {
+        PlateCheck.Empty -> Text(
+            "Bulgarian plate: region code + 4 digits + 2 letters",
+            color = p.muted, fontSize = 13.sp,
+        )
+        is PlateCheck.Valid -> Text("✓ ${check.region}", color = GreenZone, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        is PlateCheck.Invalid -> Text(check.message, color = Danger, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
 /** Saved license plates: tap to use, long-press to remove. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -480,7 +497,7 @@ private fun CarChips(
     onRemove: (String) -> Unit,
 ) {
     val p = LocalPalette.current
-    if (cars.isEmpty() && current.isEmpty()) return
+    if (cars.isEmpty() && !Plates.isValid(current)) return
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         cars.forEach { car ->
             val selected = car == current
@@ -494,7 +511,7 @@ private fun CarChips(
                     .padding(horizontal = 14.dp, vertical = 8.dp),
             )
         }
-        if (current.isNotEmpty() && current !in cars) {
+        if (Plates.isValid(current) && current !in cars) {
             Text(
                 "+ Save $current",
                 color = BlueZone, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
