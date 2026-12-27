@@ -54,9 +54,9 @@ object Plates {
 
     /** Cyrillic capitals that look like the allowed Latin letters (written as escapes). */
     private val CYRILLIC_TO_LATIN = mapOf(
-        'А' to 'A', 'В' to 'B', 'Е' to 'E', 'К' to 'K',
-        'М' to 'M', 'Н' to 'H', 'О' to 'O', 'Р' to 'P',
-        'С' to 'C', 'Т' to 'T', 'У' to 'Y', 'Х' to 'X',
+        '\u0410' to 'A', '\u0412' to 'B', '\u0415' to 'E', '\u041A' to 'K',
+        '\u041C' to 'M', '\u041D' to 'H', '\u041E' to 'O', '\u0420' to 'P',
+        '\u0421' to 'C', '\u0422' to 'T', '\u0423' to 'Y', '\u0425' to 'X',
     )
 
     private const val MAX_LENGTH = 8
@@ -69,7 +69,7 @@ object Plates {
     fun normalize(input: String): String =
         input.uppercase(Locale.ROOT)
             .map { CYRILLIC_TO_LATIN[it] ?: it }
-            .filter { it in 'A'..'Z' || it in '0'..'9' || it in 'Ѐ'..'ӿ' }
+            .filter { it in 'A'..'Z' || it in '0'..'9' || it in '\u0400'..'\u04FF' }
             .joinToString("")
             .take(MAX_LENGTH)
 

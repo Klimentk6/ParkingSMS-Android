@@ -43,14 +43,14 @@ class PlatesTest {
     }
 
     @Test fun normalizeConvertsCyrillicAndDropsSymbols() {
-        assertEquals("CB1234AB", Plates.normalize("св 1234 ав")) // lower-case Cyrillic
+        assertEquals("CB1234AB", Plates.normalize("\u0441\u0432 1234 \u0430\u0432")) // lower-case Cyrillic
         assertEquals("CB1234AB", Plates.normalize("cb-1234-ab"))
-        assertEquals("PB1234TX", Plates.normalize("РВ 1234 ТХ"))
+        assertEquals("PB1234TX", Plates.normalize("\u0420\u0412 1234 \u0422\u0425"))
         assertEquals("CB1234AB", Plates.normalize("CB1234AB99")) // max 8 characters
     }
 
     @Test fun otherCyrillicLettersAreRejected() {
-        val plate = Plates.normalize("СБ 1234 AB") // Cyrillic BE has no Latin look-alike
+        val plate = Plates.normalize("\u0421\u0411 1234 AB") // Cyrillic BE has no Latin look-alike
         assertTrue(Plates.check(plate) is PlateCheck.Invalid)
     }
 }
