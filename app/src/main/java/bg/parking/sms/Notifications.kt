@@ -64,7 +64,7 @@ object Notifications {
             else -> "Paid until ${formatTime(s.paidEnd)}"
         }
         val builder = Notification.Builder(c, CHANNEL_STATUS)
-            .setSmallIcon(R.drawable.ic_launcher_fg)
+            .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle("$zoneLabel · ${s.plate}")
             .setContentText(text)
             .setContentIntent(openApp(c))
@@ -86,7 +86,7 @@ object Notifications {
         manager(c).notify(
             ID_ALERT,
             Notification.Builder(c, CHANNEL_ALERTS)
-                .setSmallIcon(R.drawable.ic_launcher_fg)
+                .setSmallIcon(R.drawable.ic_stat)
                 .setContentTitle("SMS to ${zone.number} failed")
                 .setContentText("This hour is not paid${error?.let { " ($it)" } ?: ""}. Open the app to check.")
                 .setContentIntent(openApp(c))
@@ -102,7 +102,7 @@ object Notifications {
         if (s.active || now >= s.paidEnd || !allowed(c)) return
         ensureChannels(c)
         val builder = Notification.Builder(c, CHANNEL_ALERTS)
-            .setSmallIcon(R.drawable.ic_launcher_fg)
+            .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle("Parking ends at ${formatTime(s.paidEnd)}")
             .setContentText("${formatDuration(s.paidEnd - now)} left for ${s.plate}")
             .setContentIntent(openApp(c))

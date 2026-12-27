@@ -8,15 +8,11 @@
     android:orientation="horizontal"
     android:padding="12dp">
 
-    <TextView
+    <ImageView
         android:layout_width="40dp"
         android:layout_height="40dp"
-        android:background="@drawable/widget_logo_bg"
-        android:gravity="center"
-        android:text="P"
-        android:textColor="#FFFFFF"
-        android:textSize="22sp"
-        android:textStyle="bold" />
+        android:contentDescription="Parking SMS"
+        android:src="@drawable/ic_launcher" />
 
     <View
         android:id="@+id/widget_accent"

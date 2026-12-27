@@ -66,6 +66,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -346,10 +349,13 @@ private fun ParkingScreen() {
 private fun Header(state: PlanState, now: Long, onMap: () -> Unit, onHistory: () -> Unit) {
     val p = LocalPalette.current
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)) {
-        Box(
-            Modifier.size(48.dp).background(BlueZone, RoundedCornerShape(14.dp)),
-            contentAlignment = Alignment.Center,
-        ) { Text("P", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Black) }
+        Box(Modifier.size(48.dp).clip(RoundedCornerShape(14.dp))) {
+            Image(painterResource(R.drawable.ic_launcher_bg), contentDescription = null, modifier = Modifier.fillMaxSize())
+            Image(
+                painterResource(R.drawable.ic_launcher_fg), contentDescription = "Parking SMS",
+                modifier = Modifier.fillMaxSize().scale(1.5f),
+            )
+        }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text("Parking SMS", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = p.ink)
