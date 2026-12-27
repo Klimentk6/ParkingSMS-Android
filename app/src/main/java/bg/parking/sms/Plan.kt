@@ -7,91 +7,50 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.os.Build
 import android.telephony.SmsManager
-import java.time.DayOfWeek
-import java.time.Instant
-import java.time.LocalTime
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.time.format.TextStyle
-import java.util.EnumSet
-import java.util.Locale
 
-/** A weekly time window during which a zone is paid, e.g. Mon-Fri 08:30-19:30. */
-data class PaidWindow(val days: Set<DayOfWeek>, val from: LocalTime, val to: LocalTime) {
-    val daysLabel: String
-        get() {
-            val sorted = days.sorted()
-            return if (sorted.size == 1) sorted.first().short() else "${sorted.first().short()}–${sorted.last().short()}"
-        }
+enum class SmsStatus { SENDING, SENT, CONFIRMED, FAILED, SKIPPED }
 
-    val timeLabel: String get() = "${from.format(HHMM)}–${to.format(HHMM)}"
-}
-
-private val HHMM: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
-private fun DayOfWeek.short() = getDisplayName(TextStyle.SHORT, Locale.ENGLISH)
-private val MON_FRI = EnumSet.range(DayOfWeek.MONDAY, DayOfWeek.FRIDAY)
-private val MON_SAT = EnumSet.range(DayOfWeek.MONDAY, DayOfWeek.SATURDAY)
-
-/** Sofia parking zones, the SMS short number that pays for one hour, and when payment is required. */
-enum class Zone(val number: String, val label: String, val maxHours: Int, val paidHours: List<PaidWindow>) {
-    GREEN(
-        "1303", "Green zone", 10,
-        listOf(PaidWindow(MON_SAT, LocalTime.of(8, 30), LocalTime.of(20, 0))),
-    ),
-    BLUE(
-        "1302", "Blue zone", 2,
-        listOf(
-            PaidWindow(MON_FRI, LocalTime.of(8, 30), LocalTime.of(19, 30)),
-            PaidWindow(EnumSet.of(DayOfWeek.SATURDAY), LocalTime.of(10, 0), LocalTime.of(18, 0)),
-        ),
-    );
-
-    /** End of the paid window that contains [at], or null if parking is free at that moment. */
-    fun paidUntil(at: Long): Long? {
-        val t = local(at)
-        return paidHours.firstOrNull { t.dayOfWeek in it.days && !t.toLocalTime().isBefore(it.from) && t.toLocalTime().isBefore(it.to) }
-            ?.let { t.with(it.to).toInstant().toEpochMilli() }
-    }
-
-    fun isPaid(at: Long) = paidUntil(at) != null
-
-    /** Start of the next paid window after [at]. */
-    fun nextPaidStart(at: Long): Long {
-        val t = local(at)
-        for (dayOffset in 0..7) {
-            val day = t.toLocalDate().plusDays(dayOffset.toLong())
-            paidHours.filter { day.dayOfWeek in it.days }.map { day.atTime(it.from).atZone(t.zone) }
-                .filter { it.isAfter(t) }.minOrNull()?.let { return it.toInstant().toEpochMilli() }
-        }
-        error("Zone $name has no paid hours")
-    }
-
-    /** How many hourly SMS make sense starting at [at]: each one must start while the zone is paid. */
-    fun availableHours(at: Long): Int {
-        val until = paidUntil(at) ?: return 0
-        val hours = ((until - at + Plan.INTERVAL_MS - 1) / Plan.INTERVAL_MS).toInt()
-        return hours.coerceAtMost(maxHours)
-    }
-
-    companion object {
-        fun ofNumber(number: String) = entries.first { it.number == number }
-        private fun local(at: Long) = Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault())
-    }
-}
-
-enum class SmsStatus { SENDING, SENT, FAILED, SKIPPED }
+private val PAID_STATUSES = setOf(SmsStatus.SENDING, SmsStatus.SENT, SmsStatus.CONFIRMED)
 
 /** One scheduled SMS: which zone it pays for, plus its send time and result once it has gone out. */
 data class Slot(val zone: Zone, val time: Long?, val status: SmsStatus?, val error: String?)
 
-/** Snapshot of the persisted schedule, read by the UI. */
+/** Snapshot of the persisted schedule. */
 data class PlanState(
+    /** True while SMS are still to be sent (including a schedule that has not started yet). */
     val active: Boolean,
     val plate: String,
+    val baseZone: Zone?,
     val slots: List<Slot>,
     val nextIndex: Int,
     val nextAt: Long,
-)
+) {
+    /** Actual send time of a slot, or its planned time if it is still pending. */
+    fun slotTime(i: Int): Long =
+        slots[i].time ?: if (active && i >= nextIndex) nextAt + (i - nextIndex) * Plan.INTERVAL_MS else 0L
+
+    /** Waiting for a scheduled start: nothing has been sent yet. */
+    val scheduled: Boolean get() = active && nextIndex == 0
+
+    /** End of the time already paid for. */
+    val paidEnd: Long
+        get() = slots.indices.filter { slots[it].status in PAID_STATUSES }.maxOfOrNull { slotTime(it) + Plan.INTERVAL_MS } ?: 0L
+
+    /** End of the whole session, including SMS that are still pending. */
+    val endsAt: Long
+        get() = if (active && slots.isNotEmpty()) slotTime(slots.lastIndex) + Plan.INTERVAL_MS else paidEnd
+
+    /** Parking is running: SMS are pending or paid time has not run out yet. */
+    fun isOngoing(now: Long) = active || now < paidEnd
+
+    /** Zone of the hour that "+1 hour" would add, or null if the session cannot be extended. */
+    fun nextExtension(now: Long): Zone? {
+        val base = baseZone ?: return null
+        if (!isOngoing(now) || slots.size + 1 > base.maxHours) return null
+        val at = if (active) endsAt else paidEnd
+        return Plan.sequence(base, slots.size + 1).last().takeIf { it.isPaid(at) }
+    }
+}
 
 /**
  * Sends one SMS per hour for the chosen duration.
@@ -101,8 +60,19 @@ data class PlanState(
  * An SMS that falls outside its zone's paid hours is skipped.
  */
 object Plan {
+    /** Set to false to ignore paid hours, e.g. to test the app in the evening or on Sunday. */
+    const val ENFORCE_PAID_HOURS = true
+
     const val INTERVAL_MS = 60 * 60_000L
+    const val REMINDER_BEFORE_MS = 10 * 60_000L
     private const val GREEN_MAX_CONSECUTIVE = 4
+
+    /** How long after sending an SMS a reply from the same number counts as its confirmation. */
+    private const val CONFIRM_WINDOW_MS = 15 * 60_000L
+
+    private const val ACTION_STEP = "bg.parking.sms.STEP"
+    const val ACTION_REMINDER = "bg.parking.sms.REMINDER"
+    const val ACTION_END = "bg.parking.sms.END"
 
     fun sequence(zone: Zone, hours: Int): List<Zone> = List(hours) { i ->
         if (zone == Zone.GREEN && i % (GREEN_MAX_CONSECUTIVE + 1) == GREEN_MAX_CONSECUTIVE) Zone.BLUE else zone
@@ -124,25 +94,55 @@ object Plan {
         return PlanState(
             active = p.getBoolean("active", false),
             plate = p.getString("plate", "").orEmpty(),
+            baseZone = p.getString("baseZone", null)?.let(Zone::valueOf),
             slots = slots,
             nextIndex = p.getInt("step", 0),
             nextAt = p.getLong("nextAt", 0),
         )
     }
 
-    fun start(c: Context, plate: String, zones: List<Zone>) {
+    /** Starts a session now, or at [startAt] if that is in the future. */
+    fun start(c: Context, plate: String, base: Zone, zones: List<Zone>, startAt: Long? = null) {
         prefs(c).edit().clear()
             .putString("plate", plate)
+            .putString("baseZone", base.name)
             .putString("sequence", zones.joinToString(",") { it.number })
             .putInt("step", 0)
             .putBoolean("active", true)
+            .putLong("nextAt", startAt ?: 0)
             .commit()
-        sendStep(c)
+        if (startAt != null && startAt > System.currentTimeMillis()) {
+            scheduleStep(c, startAt)
+            refresh(c)
+        } else {
+            sendStep(c)
+        }
     }
 
     fun stop(c: Context) {
-        alarmManager(c).cancel(alarmIntent(c))
+        alarmManager(c).cancel(alarmIntent(c, ACTION_STEP, 0))
         prefs(c).edit().putBoolean("active", false).putLong("nextAt", 0).commit()
+        refresh(c)
+    }
+
+    /** Adds one more hour to a running session. Returns false if that is not possible. */
+    @Synchronized
+    fun extend(c: Context): Boolean {
+        val now = System.currentTimeMillis()
+        val s = state(c)
+        val zone = s.nextExtension(now) ?: return false
+        val p = prefs(c)
+        val sequence = (s.slots.map { it.zone } + zone).joinToString(",") { it.number }
+        if (s.active) {
+            p.edit().putString("sequence", sequence).commit()
+        } else {
+            // The last SMS has already gone out: send the new one when its paid hour runs out.
+            val at = s.paidEnd
+            p.edit().putString("sequence", sequence).putBoolean("active", true).putLong("nextAt", at).commit()
+            scheduleStep(c, at)
+        }
+        refresh(c)
+        return true
     }
 
     /** Sends the current SMS and schedules the next one. */
@@ -168,22 +168,77 @@ object Plan {
             )
             smsManager(c).sendTextMessage(zones[i].number, null, p.getString("plate", ""), sentPi, null)
         } catch (e: Exception) {
-            p.edit().putString("status$i", SmsStatus.FAILED.name).putString("error$i", e.message).commit()
+            markResult(c, i, ok = false, error = e.message)
         }
 
         if (i + 1 < zones.size) {
             val next = now + INTERVAL_MS
             p.edit().putLong("nextAt", next).commit()
-            schedule(c, next)
+            scheduleStep(c, next)
         } else {
             p.edit().putBoolean("active", false).putLong("nextAt", 0).commit()
         }
+        refresh(c)
     }
 
-    fun schedule(c: Context, at: Long) {
+    /** Called when the phone reports whether SMS [i] left successfully. */
+    fun markResult(c: Context, i: Int, ok: Boolean, error: String? = null) {
+        val p = prefs(c)
+        if (ok) {
+            p.edit().putString("status$i", SmsStatus.SENT.name).remove("error$i").commit()
+            val s = state(c)
+            s.slots.getOrNull(i)?.let { History.add(c, HistoryEntry(s.slotTime(i), s.plate, it.zone)) }
+        } else {
+            p.edit().putString("status$i", SmsStatus.FAILED.name).putString("error$i", error).commit()
+            state(c).slots.getOrNull(i)?.let { Notifications.failure(c, it.zone, error) }
+        }
+        refresh(c)
+    }
+
+    /** A reply arrived from [sender]: mark the matching recently sent SMS as confirmed. */
+    fun confirm(c: Context, sender: String) {
+        val now = System.currentTimeMillis()
+        val s = state(c)
+        val i = s.slots.indices.lastOrNull {
+            val slot = s.slots[it]
+            slot.status == SmsStatus.SENT && sender.endsWith(slot.zone.number) && now - s.slotTime(it) < CONFIRM_WINDOW_MS
+        } ?: return
+        prefs(c).edit().putString("status$i", SmsStatus.CONFIRMED.name).commit()
+        refresh(c)
+    }
+
+    /** Re-creates alarms after a reboot. */
+    fun restore(c: Context) {
+        val s = state(c)
+        if (s.active) {
+            if (s.nextAt <= System.currentTimeMillis()) sendStep(c) else scheduleStep(c, s.nextAt)
+        }
+        refresh(c)
+    }
+
+    /** Brings reminders, the status notification, the widget and the quick settings tile up to date. */
+    fun refresh(c: Context) {
+        val s = state(c)
+        val now = System.currentTimeMillis()
         val am = alarmManager(c)
-        val pi = alarmIntent(c)
-        if (Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()) {
+        val reminder = alarmIntent(c, ACTION_REMINDER, 2)
+        val end = alarmIntent(c, ACTION_END, 3)
+        am.cancel(reminder)
+        am.cancel(end)
+        if (s.isOngoing(now) && !s.scheduled) {
+            val endsAt = s.endsAt
+            if (endsAt - REMINDER_BEFORE_MS > now) setExact(c, endsAt - REMINDER_BEFORE_MS, reminder)
+            if (endsAt > now) setExact(c, endsAt, end)
+        }
+        Notifications.update(c)
+        StatusWidget.updateAll(c)
+        ParkingTile.requestUpdate(c)
+    }
+
+    private fun scheduleStep(c: Context, at: Long) {
+        val am = alarmManager(c)
+        val pi = alarmIntent(c, ACTION_STEP, 0)
+        if (canExact(am)) {
             val show = PendingIntent.getActivity(
                 c, 1, Intent(c, MainActivity::class.java),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -194,14 +249,32 @@ object Plan {
         }
     }
 
-    private fun alarmIntent(c: Context): PendingIntent = PendingIntent.getBroadcast(
-        c, 0, Intent(c, AlarmReceiver::class.java),
+    private fun setExact(c: Context, at: Long, pi: PendingIntent) {
+        val am = alarmManager(c)
+        if (canExact(am)) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
+        else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
+    }
+
+    private fun canExact(am: AlarmManager) = Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()
+
+    fun isStepAction(action: String?) = action == null || action == ACTION_STEP
+
+    private fun alarmIntent(c: Context, action: String, requestCode: Int): PendingIntent = PendingIntent.getBroadcast(
+        c, requestCode, Intent(c, AlarmReceiver::class.java).setAction(action),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
     )
 
     private fun alarmManager(c: Context) = c.getSystemService(Context.ALARM_SERVICE) as AlarmManager
 
     @Suppress("DEPRECATION")
-    private fun smsManager(c: Context): SmsManager =
-        if (Build.VERSION.SDK_INT >= 31) c.getSystemService(SmsManager::class.java) else SmsManager.getDefault()
+    private fun smsManager(c: Context): SmsManager {
+        val simId = Settings.simId(c)
+        return when {
+            Build.VERSION.SDK_INT >= 31 -> c.getSystemService(SmsManager::class.java).let {
+                if (simId >= 0) it.createForSubscriptionId(simId) else it
+            }
+            simId >= 0 -> SmsManager.getSmsManagerForSubscriptionId(simId)
+            else -> SmsManager.getDefault()
+        }
+    }
 }
