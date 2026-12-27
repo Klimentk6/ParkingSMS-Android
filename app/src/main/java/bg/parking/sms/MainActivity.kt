@@ -39,6 +39,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material3.AlertDialog
@@ -64,6 +65,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -107,6 +109,7 @@ private fun ParkingScreen() {
     var confirmStop by remember { mutableStateOf(false) }
     var showMap by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
+    var carToRemove by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -180,11 +183,7 @@ private fun ParkingScreen() {
                     enabled = !active,
                     onSelect = { plate = it; saved.edit().putString("plate", it).apply() },
                     onSave = { Settings.saveCar(ctx, cleanPlate); cars = Settings.cars(ctx) },
-                    onRemove = {
-                        Settings.removeCar(ctx, it)
-                        cars = Settings.cars(ctx)
-                        Toast.makeText(ctx, "Removed $it", Toast.LENGTH_SHORT).show()
-                    },
+                    onRemove = { carToRemove = it },
                 )
             }
 
@@ -320,6 +319,22 @@ private fun ParkingScreen() {
                 }) { Text(if (state.scheduled) "Cancel schedule" else "Stop", color = Danger) }
             },
             dismissButton = { TextButton(onClick = { confirmStop = false }) { Text("Back") } },
+        )
+    }
+
+    carToRemove?.let { car ->
+        AlertDialog(
+            onDismissRequest = { carToRemove = null },
+            title = { Text("Remove $car?") },
+            text = { Text("It will no longer be listed under saved plates. Parking history is not affected.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    Settings.removeCar(ctx, car)
+                    cars = Settings.cars(ctx)
+                    carToRemove = null
+                }) { Text("Remove", color = Danger) }
+            },
+            dismissButton = { TextButton(onClick = { carToRemove = null }) { Text("Cancel") } },
         )
     }
 
@@ -485,7 +500,7 @@ private fun PlateHint(check: PlateCheck) {
     }
 }
 
-/** Saved license plates: tap to use, long-press to remove. */
+/** Saved license plates: tap to use, tap the cross (or long-press) to remove. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CarChips(
@@ -501,15 +516,32 @@ private fun CarChips(
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         cars.forEach { car ->
             val selected = car == current
-            Text(
-                car,
-                color = if (selected) p.background else p.ink,
-                fontSize = 13.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace,
-                modifier = Modifier
-                    .background(if (selected) p.ink else p.chip, RoundedCornerShape(50))
-                    .combinedClickable(enabled = enabled, onClick = { onSelect(car) }, onLongClick = { onRemove(car) })
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-            )
+            val fg = if (selected) p.background else p.ink
+            Row(
+                Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(if (selected) p.ink else p.chip)
+                    .combinedClickable(enabled = enabled, onClick = { onSelect(car) }, onLongClick = { onRemove(car) }),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    car,
+                    color = fg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.padding(start = 14.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+                )
+                Box(
+                    Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .clickable(enabled = enabled) { onRemove(car) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Filled.Close, contentDescription = "Remove $car",
+                        tint = fg.copy(alpha = if (enabled) 0.7f else 0.3f), modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
         }
         if (Plates.isValid(current) && current !in cars) {
             Text(

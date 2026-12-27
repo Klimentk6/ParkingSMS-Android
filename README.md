@@ -44,7 +44,7 @@ the last SMS still starts within paid hours, and skips any scheduled SMS that wo
 - **Notifications**: ongoing countdown with *+1 hour* and *Stop* buttons, an alert 10 minutes
   before parking ends, and an alert if an SMS fails
 - **Operator confirmation**: a reply from 1302/1303 marks the hour as *Confirmed*
-- **Saved cars**: tap a saved plate to use it, long-press to remove it
+- **Saved cars**: tap a saved plate to use it, tap its × to remove it
 - **Dual SIM**: choose which SIM card sends the SMS
 - **History**: every paid hour with monthly and all-time totals
 - **Map** of the blue and green zones
